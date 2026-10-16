@@ -12,3 +12,21 @@
   RewriteCond %{REQUEST_FILENAME} !-l
   RewriteRule . /index.html [L]
 </IfModule>
+
+# Cache-Control settings for Single Page Application
+<IfModule mod_headers.c>
+  # 1. NEVER cache index.html or service worker
+  # Forces browsers to always revalidate and fetch the newest index.html immediately
+  <FilesMatch "^(index\.html|sw\.js)$">
+    FileETag None
+    Header unset ETag
+    Header set Cache-Control "max-age=0, no-cache, no-store, must-revalidate"
+    Header set Pragma "no-cache"
+    Header set Expires "Wed, 11 Jan 1984 05:00:00 GMT"
+  </FilesMatch>
+
+  # 2. Aggressively cache immutable hashed assets (safe because filenames change on each build)
+  <FilesMatch "\.(js|css)$">
+    Header set Cache-Control "public, max-age=31536000, immutable"
+  </FilesMatch>
+</IfModule>
