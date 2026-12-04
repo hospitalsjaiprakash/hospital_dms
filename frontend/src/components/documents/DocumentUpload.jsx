@@ -107,7 +107,7 @@ export default function DocumentUpload({ patientId, open, onClose }) {
         successCount++;
       } catch (err) {
         // Network failure — queue for later sync
-        const isNetworkError = !navigator.onLine || err?.code === 'ERR_NETWORK' || err?.message?.includes('Network Error');
+        const isNetworkError = !navigator.onLine || err?.isNetworkError || err?.code === 'ERR_NETWORK' || err?.message?.includes('Network Error');
         if (isNetworkError) {
           await offlineQueue.enqueue({
             patientId,

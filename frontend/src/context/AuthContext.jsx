@@ -1,45 +1,102 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { authApi } from '../services/api';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import { useQueryClient } from 'react-query';
+import toast from 'react-hot-toast';
+import { authApi, AUTH_UNAUTHORIZED_EVENT, clearStoredAuth } from '../services/api';
+import * as offlineQueue from '../services/offlineQueue';
+import * as actionQueue from '../services/actionQueue';
 
 const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
-  const [user, setUser] = useState(() => {
-    try {
-      // Read from localStorage for offline persistence
-      const stored = localStorage.getItem('hms_user');
-      return stored ? JSON.parse(stored) : null;
-    } catch { return null; }
-  });
+  const queryClient = useQueryClient();
+  const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
+  const userRef = useRef(null);
+
+  const clearSession = useCallback(({ clearQueues = false, notifyExpired = false } = {}) => {
+    const hadUser = Boolean(userRef.current);
+    clearStoredAuth();
+    userRef.current = null;
+    setUser(null);
+    queryClient.clear();
+
+    if (clearQueues) {
+      Promise.allSettled([
+        offlineQueue.clearAll(),
+        actionQueue.clearAllActions(),
+      ]).catch(() => {});
+    }
+
+    if (notifyExpired && hadUser) {
+      toast.error('Session expired. Please sign in again.', { id: 'session-expired' });
+    }
+  }, [queryClient]);
 
   useEffect(() => {
-    // Check localStorage first
+    let active = true;
     const token = localStorage.getItem('hms_token');
-    
-    if (token) {
-      authApi.getMe()
-        .then((res) => {
-          const userData = res?.data || res;
-          if (userData && userData.id) {
-            setUser(userData);
-            localStorage.setItem('hms_user', JSON.stringify(userData));
-          } else {
-            logout();
-          }
-        })
-        .catch((error) => {
-          if (!error.response || error.message === 'Network Error' || error.code === 'ERR_NETWORK') {
-            console.warn('Network error: keeping offline session');
-          } else {
-            logout();
-          }
-        })
-        .finally(() => setLoading(false));
-    } else {
+
+    if (!token) {
+      clearStoredAuth();
+      userRef.current = null;
+      setUser(null);
       setLoading(false);
+      return;
     }
-  }, []);
+
+    authApi.getMe()
+      .then((res) => {
+        if (!active) return;
+        const userData = res?.data || res;
+        if (userData && userData.id) {
+          userRef.current = userData;
+          setUser(userData);
+          localStorage.setItem('hms_user', JSON.stringify(userData));
+        } else {
+          clearSession({ clearQueues: false });
+        }
+      })
+      .catch((error) => {
+        if (!active) return;
+        if (error?.isNetworkError) {
+          try {
+            const stored = localStorage.getItem('hms_user');
+            const cachedUser = stored ? JSON.parse(stored) : null;
+            if (cachedUser && cachedUser.id) {
+              console.warn('Network error: keeping offline session');
+              userRef.current = cachedUser;
+              setUser(cachedUser);
+              return;
+            }
+          } catch {}
+        }
+        clearSession({ clearQueues: false });
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => { active = false; };
+  }, [clearSession]);
+
+  useEffect(() => {
+    const handleUnauthorized = () => {
+      clearSession({ clearQueues: false, notifyExpired: true });
+    };
+
+    const handleStorage = (e) => {
+      if (e.key === 'hms_token' && !e.newValue && userRef.current) {
+        clearSession({ clearQueues: false });
+      }
+    };
+
+    window.addEventListener(AUTH_UNAUTHORIZED_EVENT, handleUnauthorized);
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      window.removeEventListener(AUTH_UNAUTHORIZED_EVENT, handleUnauthorized);
+      window.removeEventListener('storage', handleStorage);
+    };
+  }, [clearSession]);
 
   const login = useCallback(async (credentials) => {
     const res = await authApi.login(credentials);
@@ -54,9 +111,11 @@ export function AuthProvider({ children }) {
     // Store in localStorage for offline persistence
     if (token) localStorage.setItem('hms_token', token);
     localStorage.setItem('hms_user', JSON.stringify(user));
+    userRef.current = user;
     setUser(user);
+    queryClient.clear();
     return user;
-  }, []);
+  }, [queryClient]);
 
   const signup = useCallback(async (data) => {
     const res = await authApi.signup(data);
@@ -64,10 +123,8 @@ export function AuthProvider({ children }) {
   }, []);
 
   const logout = useCallback(() => {
-    localStorage.removeItem('hms_token');
-    localStorage.removeItem('hms_user');
-    setUser(null);
-  }, []);
+    clearSession({ clearQueues: true });
+  }, [clearSession]);
 
   const hasRole = useCallback((...roles) => roles.includes(user?.role), [user]);
   const canEdit = useCallback((uploaderId, uploaderRole) => {

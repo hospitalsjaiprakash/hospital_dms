@@ -21,7 +21,10 @@ import Layout from './components/layout/Layout';
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      retry: 3,
+      retry: (failureCount, error) => {
+        if (error?.status === 401 || error?.status === 403) return false;
+        return failureCount < 3;
+      },
       staleTime: 30000,
       refetchOnWindowFocus: false,
     },
@@ -62,7 +65,9 @@ function PublicRoute({ children }) {
  * depend on auth context. It also manages the global offline sync + banner.
  */
 function AppShell() {
-  const { isOnline, queueCount, isSyncing, retryAll } = useOfflineSync();
+  const { user, loading } = useAuth();
+  const isAuthenticated = !loading && Boolean(user);
+  const { isOnline, queueCount, failedCount, isSyncing, retryAll, clearAll } = useOfflineSync({ autoSync: true });
 
   return (
     <>
@@ -84,13 +89,17 @@ function AppShell() {
           <Route path="*" element={<Navigate to="/dashboard" replace />} />
         </Routes>
 
-        {/* Global offline status + upload queue banner */}
-        <OfflineBanner
-          isOnline={isOnline}
-          queueCount={queueCount}
-          isSyncing={isSyncing}
-          retryAll={retryAll}
-        />
+        {/* Global offline status + upload queue banner (authenticated users only) */}
+        {isAuthenticated && (
+          <OfflineBanner
+            isOnline={isOnline}
+            queueCount={queueCount}
+            failedCount={failedCount}
+            isSyncing={isSyncing}
+            retryAll={retryAll}
+            clearAll={clearAll}
+          />
+        )}
       </BrowserRouter>
 
       <Toaster

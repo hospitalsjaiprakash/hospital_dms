@@ -17,6 +17,7 @@ import toast from 'react-hot-toast';
 import clsx from 'clsx';
 import ReactSelect from 'react-select';
 import * as offlineQueue from '../services/offlineQueue';
+import * as actionQueue from '../services/actionQueue';
 import { useOfflineSync } from '../hooks/useOfflineSync';
 
 const formatBytes = (bytes) => {
@@ -39,16 +40,22 @@ export default function DocumentsPage() {
   const [endDate, setEndDate] = useState('');
   const [selectedDocId, setSelectedDocId] = useState(null);
   const [viewDoc, setViewDoc] = useState(null);
-  const { retryAll, refreshCount } = useOfflineSync();
+  const { retryAll, clearAll, refreshCount } = useOfflineSync();
   const [offlineDocs, setOfflineDocs] = useState([]);
+  const [offlineActions, setOfflineActions] = useState([]);
   const [previewOfflineUrl, setPreviewOfflineUrl] = useState(null);
 
   const loadOfflineDocs = async () => {
     try {
-      const all = await offlineQueue.getAll();
-      setOfflineDocs(all || []);
+      const [allDocs, allActions] = await Promise.all([
+        offlineQueue.getAll(),
+        actionQueue.getAllActions(),
+      ]);
+      setOfflineDocs(allDocs || []);
+      setOfflineActions(allActions || []);
     } catch {
       setOfflineDocs([]);
+      setOfflineActions([]);
     }
   };
 
@@ -56,11 +63,13 @@ export default function DocumentsPage() {
     loadOfflineDocs();
     const handler = () => loadOfflineDocs();
     window.addEventListener('offline-sync-complete', handler);
+    window.addEventListener(offlineQueue.OFFLINE_QUEUE_UPDATED_EVENT, handler);
     window.addEventListener('online', handler);
     window.addEventListener('offline', handler);
     const interval = setInterval(loadOfflineDocs, 3000);
     return () => {
       window.removeEventListener('offline-sync-complete', handler);
+      window.removeEventListener(offlineQueue.OFFLINE_QUEUE_UPDATED_EVENT, handler);
       window.removeEventListener('online', handler);
       window.removeEventListener('offline', handler);
       clearInterval(interval);
@@ -120,7 +129,7 @@ export default function DocumentsPage() {
       </div>
 
       {/* Offline Drafts & Queued Uploads Section */}
-      {offlineDocs.length > 0 && (
+      {(offlineDocs.length > 0 || offlineActions.length > 0) && (
         <Card className="border-2 border-amber-300 bg-amber-50/70 shadow-sm overflow-hidden">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 mb-3 border-b border-amber-200/60 gap-2">
             <div className="flex items-center gap-2.5">
@@ -129,29 +138,44 @@ export default function DocumentsPage() {
               </div>
               <div>
                 <h2 className="text-sm font-bold text-amber-950">
-                  Browser Drafts & Queued Uploads ({offlineDocs.length})
+                  Browser Drafts & Queued Uploads ({offlineDocs.length + offlineActions.length})
                 </h2>
                 <p className="text-xs text-amber-800">
                   {!navigator.onLine 
-                    ? "Currently offline — these documents will automatically sync once internet connection returns." 
+                    ? "Currently offline — these items will automatically sync once internet connection returns." 
                     : "Stored locally in your browser. Auto-syncing when connection is stable or you retry manually."}
                 </p>
               </div>
             </div>
-            {navigator.onLine && (
-              <Button 
-                size="sm" 
-                onClick={async () => { await retryAll(); loadOfflineDocs(); }}
-                className="bg-amber-600 hover:bg-amber-700 text-white font-semibold text-xs py-1.5 px-3 rounded-lg flex items-center gap-1.5"
+            <div className="flex items-center gap-2">
+              {navigator.onLine && (
+                <Button 
+                  size="sm" 
+                  onClick={async () => { await retryAll(); loadOfflineDocs(); }}
+                  className="bg-amber-600 hover:bg-amber-700 text-white font-semibold text-xs py-1.5 px-3 rounded-lg flex items-center gap-1.5"
+                >
+                  Sync All Now
+                </Button>
+              )}
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={async () => {
+                  if (window.confirm('Discard all pending/failed browser drafts and queued actions? This cannot be undone.')) {
+                    await clearAll();
+                    loadOfflineDocs();
+                  }
+                }}
+                className="text-xs py-1.5 px-3 rounded-lg flex items-center gap-1.5 text-red-700 border-red-200 hover:bg-red-50"
               >
-                Sync All Now
+                <Trash2 size={13} /> Clear All
               </Button>
-            )}
+            </div>
           </div>
 
           <div className="divide-y divide-amber-200/50 bg-white rounded-xl border border-amber-200/60 overflow-hidden">
             {offlineDocs.map((doc) => (
-              <div key={doc.id} className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-amber-50/30 transition-colors">
+              <div key={`doc-${doc.id}`} className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-amber-50/30 transition-colors">
                 <div className="flex items-start gap-3 min-w-0">
                   <div className="w-9 h-9 rounded-lg bg-amber-100/80 flex items-center justify-center flex-shrink-0 text-amber-800 font-bold text-xs">
                     {doc.docType === 'pdf' ? <FileText size={16} /> : <File size={16} />}
@@ -174,6 +198,11 @@ export default function DocumentsPage() {
                       {doc.patientId && doc.patientId !== 'draft' && ` • Patient ID #${doc.patientId}`}
                       {doc.notes && ` • "${doc.notes}"`}
                     </p>
+                    {doc.lastError && (
+                      <p className="text-xs text-red-600 font-medium mt-1">
+                        Error: {doc.lastError}
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -219,6 +248,79 @@ export default function DocumentsPage() {
                 </div>
               </div>
             ))}
+
+            {offlineActions.map((action) => {
+              const label = action.url === '/patients'
+                ? 'Queued Patient Registration'
+                : action.url?.startsWith('/patients/')
+                  ? 'Queued Patient Update'
+                  : `Queued Action (${action.method || 'POST'} ${action.url || ''})`;
+              const summaryParts = [
+                action.data?.name,
+                action.data?.uhid,
+                action.data?.ip_number ? `IP: ${action.data.ip_number}` : null,
+              ].filter(Boolean);
+
+              return (
+                <div key={`action-${action.id}`} className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-amber-50/30 transition-colors">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-lg bg-amber-100/80 flex items-center justify-center flex-shrink-0 text-amber-800 font-bold text-xs">
+                      <User size={16} />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-sm font-bold text-gray-800 truncate">{label}</span>
+                        <span className={clsx(
+                          "text-[10px] font-extrabold px-2 py-0.5 rounded-full uppercase tracking-wider",
+                          action.status === 'pending' && "bg-amber-100 text-amber-800 border border-amber-300",
+                          action.status === 'syncing' && "bg-blue-100 text-blue-800 border border-blue-300 animate-pulse",
+                          action.status === 'failed' && "bg-red-100 text-red-800 border border-red-300"
+                        )}>
+                          {action.status === 'pending' ? 'Queued Action' : action.status === 'syncing' ? 'Syncing...' : 'Failed (Retry)'}
+                        </span>
+                      </div>
+                      {summaryParts.length > 0 && (
+                        <p className="text-xs text-gray-500 mt-0.5">{summaryParts.join(' • ')}</p>
+                      )}
+                      {action.lastError && (
+                        <p className="text-xs text-red-600 font-medium mt-1">
+                          Error: {action.lastError}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 justify-end flex-shrink-0">
+                    {action.status === 'failed' && navigator.onLine && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await actionQueue.updateActionStatus(action.id, 'pending');
+                          await retryAll();
+                          loadOfflineDocs();
+                        }}
+                        className="px-2.5 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-semibold rounded-lg flex items-center gap-1 transition-colors"
+                      >
+                        Retry
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await actionQueue.removeAction(action.id);
+                        await refreshCount();
+                        loadOfflineDocs();
+                        toast.success('Queued action removed');
+                      }}
+                      className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                      title="Remove queued action"
+                    >
+                      <Trash2 size={15} />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </Card>
       )}

@@ -90,7 +90,7 @@ function ReadmitModal({ patient, open, onClose }) {
         });
         newPatientId = result.data.id;
       } catch (err) {
-        if (!navigator.onLine || !err.response || err.code === 'ERR_NETWORK') {
+        if (!navigator.onLine || err?.isNetworkError) {
           newPatientId = 'temp_' + Date.now();
           await actionQueue.enqueueAction({
             url: '/patients',
@@ -145,14 +145,18 @@ function ReadmitModal({ patient, open, onClose }) {
               }));
             });
           } catch (uploadErr) {
-            await offlineQueue.enqueue({
-              patientId: newPatientId,
-              docType: data.doc_type,
-              fileName,
-              notes: null,
-              fileBlob: f.file,
-            });
-            queuedCount++;
+            if (!navigator.onLine || uploadErr?.isNetworkError) {
+              await offlineQueue.enqueue({
+                patientId: newPatientId,
+                docType: data.doc_type,
+                fileName,
+                notes: null,
+                fileBlob: f.file,
+              });
+              queuedCount++;
+            } else {
+              toast.error(`File ${i + 1} failed: ${uploadErr.message || 'Upload failed'}`);
+            }
           }
           setUploadProgress(prev => ({
             ...prev,
@@ -411,7 +415,7 @@ function EditPatientModal({ patient, open, onClose }) {
       try {
         return await patientApi.update(patient.id, data);
       } catch (err) {
-        if (!navigator.onLine || !err.response || err.code === 'ERR_NETWORK') {
+        if (!navigator.onLine || err?.isNetworkError) {
           await actionQueue.enqueueAction({
             url: `/patients/${patient.id}`,
             method: 'POST',
@@ -500,19 +504,23 @@ function EditPatientModal({ patient, open, onClose }) {
               }));
             });
           } catch (uploadErr) {
-            await offlineQueue.enqueue({
-              patientId: patient.id,
-              docType: 'discharge_summary',
-              fileName,
-              notes: null,
-              fileBlob: docFile.file,
-            });
-            await refreshCount();
-            toast(`📥 Discharge summary queued — will upload when online.`, {
-              icon: '📥',
-              duration: 6000,
-              style: { background: '#fffbeb', color: '#92400e', border: '1px solid #fcd34d' },
-            });
+            if (!navigator.onLine || uploadErr?.isNetworkError) {
+              await offlineQueue.enqueue({
+                patientId: patient.id,
+                docType: 'discharge_summary',
+                fileName,
+                notes: null,
+                fileBlob: docFile.file,
+              });
+              await refreshCount();
+              toast(`📥 Discharge summary queued — will upload when online.`, {
+                icon: '📥',
+                duration: 6000,
+                style: { background: '#fffbeb', color: '#92400e', border: '1px solid #fcd34d' },
+              });
+            } else {
+              toast.error(uploadErr.message || 'Discharge summary upload failed');
+            }
           }
         }
       }

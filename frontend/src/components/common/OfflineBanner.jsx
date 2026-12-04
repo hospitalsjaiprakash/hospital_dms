@@ -1,5 +1,5 @@
 import React from 'react';
-import { WifiOff, Upload, RefreshCw, CheckCircle, ExternalLink } from 'lucide-react';
+import { WifiOff, Upload, RefreshCw, CheckCircle, Trash2 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 
 /**
@@ -7,18 +7,26 @@ import { Link } from 'react-router-dom';
  * -------------
  * A fixed bottom-of-screen notification strip that shows:
  *  - Offline status with a red indicator
- *  - Pending upload count with a retry button
+ *  - Pending/failed upload count with View Drafts, Retry Now, and Clear actions
  *  - Animated sync spinner when actively syncing
  *
  * Props:
  *   isOnline    : bool
  *   queueCount  : number  — total pending + failed items
+ *   failedCount : number  — failed items count
  *   isSyncing   : bool
  *   retryAll    : () => void
+ *   clearAll    : () => void
  */
-export default function OfflineBanner({ isOnline, queueCount, isSyncing, retryAll }) {
+export default function OfflineBanner({ isOnline, queueCount, failedCount = 0, isSyncing, retryAll, clearAll }) {
   // Only render if offline OR there are queued items
   if (isOnline && queueCount === 0) return null;
+
+  const handleClear = () => {
+    if (window.confirm('Discard all pending/failed offline items? This cannot be undone.')) {
+      clearAll?.();
+    }
+  };
 
   return (
     <div
@@ -56,7 +64,9 @@ export default function OfflineBanner({ isOnline, queueCount, isSyncing, retryAl
             <span className="truncate">
               {isSyncing
                 ? 'Syncing uploads...'
-                : `${queueCount} upload${queueCount !== 1 ? 's' : ''} pending`}
+                : failedCount > 0
+                  ? `${failedCount} upload${failedCount !== 1 ? 's' : ''} failed`
+                  : `${queueCount} upload${queueCount !== 1 ? 's' : ''} pending`}
             </span>
           </div>
 
@@ -70,11 +80,24 @@ export default function OfflineBanner({ isOnline, queueCount, isSyncing, retryAl
 
             {!isSyncing && isOnline && (
               <button
+                type="button"
                 onClick={retryAll}
                 className="flex items-center gap-1.5 bg-white/20 hover:bg-white/30 text-white font-bold text-xs px-3 py-1.5 rounded-full flex-shrink-0 transition-colors border border-white/30"
               >
                 <RefreshCw size={11} />
                 Retry Now
+              </button>
+            )}
+
+            {!isSyncing && clearAll && (
+              <button
+                type="button"
+                onClick={handleClear}
+                className="flex items-center gap-1 bg-white/10 hover:bg-red-600/80 text-white font-bold text-xs px-2.5 py-1.5 rounded-full flex-shrink-0 transition-colors border border-white/25"
+                title="Discard pending/failed items"
+              >
+                <Trash2 size={11} />
+                Clear
               </button>
             )}
 

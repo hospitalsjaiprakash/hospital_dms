@@ -162,7 +162,7 @@ export default function NewPatientPage() {
         const res = await createPatientAsync(data);
         patientId = res.data.id;
       } catch (err) {
-        if (!navigator.onLine || !err.response || err.code === 'ERR_NETWORK') {
+        if (!navigator.onLine || err?.isNetworkError) {
           // Generate a temporary ID so we can associate documents and redirect
           patientId = 'temp_' + Date.now();
           await actionQueue.enqueueAction({
@@ -228,15 +228,19 @@ export default function NewPatientPage() {
               }));
             });
           } catch (uploadErr) {
-            // Network failure mid-upload — queue for later
-            await offlineQueue.enqueue({
-              patientId,
-              docType: data.doc_type,
-              fileName,
-              notes: data.doc_notes || null,
-              fileBlob: f.file,
-            });
-            queuedCount++;
+            if (!navigator.onLine || uploadErr?.isNetworkError) {
+              // Network failure mid-upload — queue for later
+              await offlineQueue.enqueue({
+                patientId,
+                docType: data.doc_type,
+                fileName,
+                notes: data.doc_notes || null,
+                fileBlob: f.file,
+              });
+              queuedCount++;
+            } else {
+              toast.error(`File ${i + 1} failed: ${uploadErr.message || 'Upload failed'}`);
+            }
           }
           setUploadProgress(prev => ({
             ...prev,

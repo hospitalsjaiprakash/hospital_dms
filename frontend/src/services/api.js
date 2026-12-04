@@ -41,38 +41,83 @@ api.interceptors.request.use(
   (error) => Promise.reject(error)
 );
 
+export const AUTH_UNAUTHORIZED_EVENT = 'auth:unauthorized';
+
+export const clearStoredAuth = () => {
+  localStorage.removeItem('hms_token');
+  localStorage.removeItem('hms_user');
+  try {
+    sessionStorage.removeItem('hms_token');
+    sessionStorage.removeItem('hms_user');
+  } catch (e) {}
+};
+
+const createApiError = (message, { status = null, response = null, code = null, isNetworkError = false } = {}) => {
+  const err = new Error(message);
+  err.status = status;
+  err.response = response;
+  err.code = code;
+  err.isNetworkError = isNetworkError;
+  return err;
+};
+
 // Response interceptor - handle 401
 api.interceptors.response.use(
   (response) => response.data,
   (error) => {
     // Check if it's a network/timeout error
     if (error.code === 'ECONNABORTED' || error.message?.includes('timeout')) {
-      return Promise.reject(new Error('Connection timed out. Please check your internet connection and try again.'));
+      return Promise.reject(createApiError(
+        'Connection timed out. Please check your internet connection and try again.',
+        { code: error.code, isNetworkError: true }
+      ));
     }
     
     if (!error.response) {
-      return Promise.reject(new Error('Network Error: Please check your internet connection.'));
+      return Promise.reject(createApiError(
+        'Network Error: Please check your internet connection.',
+        { code: error.code || 'ERR_NETWORK', isNetworkError: true }
+      ));
     }
 
-    if (error.response?.status === 401) {
-      localStorage.removeItem('hms_token');
-      localStorage.removeItem('hms_user');
-      // Completely removed redirect here just in case it's causing a refresh loop
+    const status = error.response?.status;
+    const requestUrl = error.config?.url || '';
+    const serverMessage = error.response?.data?.message || '';
+
+    if (status === 401) {
+      const isAuthFormEndpoint = requestUrl.includes('/auth/login') || requestUrl.includes('/auth/signup');
+      const isWrongCurrentPassword = requestUrl.includes('/auth/change-password') && serverMessage === 'Incorrect current password';
+
+      if (!isAuthFormEndpoint && !isWrongCurrentPassword) {
+        clearStoredAuth();
+        window.dispatchEvent(new CustomEvent(AUTH_UNAUTHORIZED_EVENT, {
+          detail: { message: serverMessage || 'Session expired. Please login again.' },
+        }));
+      }
     }
     
     // Check for detailed validation errors (backend uses 'errors' key)
     if (error.response?.data?.errors && Array.isArray(error.response.data.errors)) {
       const details = error.response.data.errors.map(d => d.message).join(', ');
-      return Promise.reject(new Error(`${error.response.data.message}: ${details}`));
+      return Promise.reject(createApiError(
+        `${error.response.data.message}: ${details}`,
+        { status, response: error.response, code: error.code, isNetworkError: false }
+      ));
     }
 
     // Check for 5xx server errors
-    if (error.response?.status >= 500) {
-      return Promise.reject(new Error('Server is currently unreachable or experiencing issues. Please check your internet connection and try again.'));
+    if (status >= 500) {
+      return Promise.reject(createApiError(
+        'Server is currently unreachable or experiencing issues. Please check your internet connection and try again.',
+        { status, response: error.response, code: error.code, isNetworkError: false }
+      ));
     }
 
-    const message = error.response?.data?.message || 'An error occurred. Please check your network connection.';
-    return Promise.reject(new Error(message));
+    const message = serverMessage || 'An error occurred. Please check your network connection.';
+    return Promise.reject(createApiError(
+      message,
+      { status, response: error.response, code: error.code, isNetworkError: false }
+    ));
   }
 );
 

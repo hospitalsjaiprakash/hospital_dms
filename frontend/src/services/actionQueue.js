@@ -10,6 +10,12 @@ const DB_NAME = 'hms_action_queue_db';
 const STORE = 'action_queue';
 const DB_VERSION = 1;
 
+function notifyQueueChanged() {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('offline-queue-updated'));
+  }
+}
+
 let _db = null;
 
 function openDB() {
@@ -57,7 +63,7 @@ function withStore(mode, fn) {
 }
 
 export async function enqueueAction({ url, method, data }) {
-  return withStore('readwrite', (store) =>
+  const id = await withStore('readwrite', (store) =>
     store.add({
       url,
       method,
@@ -65,8 +71,11 @@ export async function enqueueAction({ url, method, data }) {
       timestamp: Date.now(),
       status: 'pending',
       retries: 0,
+      lastError: null,
     })
   );
+  notifyQueueChanged();
+  return id;
 }
 
 export async function getAllActions() {
@@ -101,8 +110,8 @@ export async function countActions() {
   return all.filter((i) => i.status !== 'syncing').length;
 }
 
-export async function updateActionStatus(id, status) {
-  return openDB().then(
+export async function updateActionStatus(id, status, lastError = null) {
+  await openDB().then(
     (db) =>
       new Promise((resolve, reject) => {
         const tx = db.transaction(STORE, 'readwrite');
@@ -112,7 +121,12 @@ export async function updateActionStatus(id, status) {
           const item = e.target.result;
           if (!item) return resolve();
           item.status = status;
-          if (status === 'failed') item.retries = (item.retries || 0) + 1;
+          if (status === 'failed') {
+            item.retries = (item.retries || 0) + 1;
+            item.lastError = lastError || item.lastError || 'Sync failed';
+          } else {
+            item.lastError = null;
+          }
           const putReq = store.put(item);
           putReq.onsuccess = () => resolve();
           putReq.onerror = (ev) => reject(ev.target.error);
@@ -120,10 +134,17 @@ export async function updateActionStatus(id, status) {
         getReq.onerror = (e) => reject(e.target.error);
       })
   );
+  notifyQueueChanged();
 }
 
 export async function removeAction(id) {
-  return withStore('readwrite', (store) => store.delete(id));
+  await withStore('readwrite', (store) => store.delete(id));
+  notifyQueueChanged();
+}
+
+export async function clearAllActions() {
+  await withStore('readwrite', (store) => store.clear());
+  notifyQueueChanged();
 }
 
 export async function resetSyncingActions() {

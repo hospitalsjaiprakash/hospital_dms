@@ -20,6 +20,14 @@ const DB_NAME = 'hms_offline_db';
 const STORE = 'upload_queue';
 const DB_VERSION = 1;
 
+export const OFFLINE_QUEUE_UPDATED_EVENT = 'offline-queue-updated';
+
+function notifyQueueChanged() {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(OFFLINE_QUEUE_UPDATED_EVENT));
+  }
+}
+
 // ── Open / initialise DB ─────────────────────────────────────────────────────
 
 let _db = null;
@@ -79,7 +87,7 @@ function withStore(mode, fn) {
  * @returns {Promise<number>} The new item's IDB id
  */
 export async function enqueue({ patientId, docType, fileName, notes, fileBlob }) {
-  return withStore('readwrite', (store) =>
+  const id = await withStore('readwrite', (store) =>
     store.add({
       patientId,
       docType,
@@ -89,8 +97,11 @@ export async function enqueue({ patientId, docType, fileName, notes, fileBlob })
       timestamp: Date.now(),
       status: 'pending',
       retries: 0,
+      lastError: null,
     })
   );
+  notifyQueueChanged();
+  return id;
 }
 
 /**
@@ -141,9 +152,10 @@ export async function count() {
  * Update the status of a queued item.
  * @param {number} id
  * @param {'pending'|'syncing'|'failed'} status
+ * @param {string|null} lastError
  */
-export async function updateStatus(id, status) {
-  return openDB().then(
+export async function updateStatus(id, status, lastError = null) {
+  await openDB().then(
     (db) =>
       new Promise((resolve, reject) => {
         const tx = db.transaction(STORE, 'readwrite');
@@ -153,7 +165,12 @@ export async function updateStatus(id, status) {
           const item = e.target.result;
           if (!item) return resolve();
           item.status = status;
-          if (status === 'failed') item.retries = (item.retries || 0) + 1;
+          if (status === 'failed') {
+            item.retries = (item.retries || 0) + 1;
+            item.lastError = lastError || item.lastError || 'Upload failed';
+          } else {
+            item.lastError = null;
+          }
           const putReq = store.put(item);
           putReq.onsuccess = () => resolve();
           putReq.onerror = (ev) => reject(ev.target.error);
@@ -161,14 +178,50 @@ export async function updateStatus(id, status) {
         getReq.onerror = (e) => reject(e.target.error);
       })
   );
+  notifyQueueChanged();
 }
 
 /**
- * Remove a successfully synced item.
+ * Remove a synced or discarded item.
  * @param {number} id
  */
 export async function remove(id) {
-  return withStore('readwrite', (store) => store.delete(id));
+  await withStore('readwrite', (store) => store.delete(id));
+  notifyQueueChanged();
+}
+
+/**
+ * Clear all items from the offline upload queue.
+ */
+export async function clearAll() {
+  await withStore('readwrite', (store) => store.clear());
+  notifyQueueChanged();
+}
+
+/**
+ * Remap any queued uploads referencing a temporary offline patientId to the real UUID.
+ * @param {string} tempId
+ * @param {string} realId
+ */
+export async function remapPatientId(tempId, realId) {
+  if (!tempId || !realId) return;
+  const all = await getAll();
+  const matching = all.filter((i) => i.patientId === tempId);
+  if (matching.length === 0) return;
+
+  await openDB().then(
+    (db) =>
+      new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE, 'readwrite');
+        const store = tx.objectStore(STORE);
+        matching.forEach((item) => {
+          store.put({ ...item, patientId: realId, status: 'pending', lastError: null });
+        });
+        tx.oncomplete = () => resolve();
+        tx.onerror = (e) => reject(e.target.error);
+      })
+  );
+  notifyQueueChanged();
 }
 
 /**
@@ -193,7 +246,7 @@ export async function retryFailed() {
  * Save an unassigned scanned PDF to drafts.
  */
 export async function saveDraft({ fileName, fileBlob, pageCount }) {
-  return withStore('readwrite', (store) =>
+  const id = await withStore('readwrite', (store) =>
     store.add({
       patientId: 'draft',
       docType: 'draft',
@@ -203,8 +256,11 @@ export async function saveDraft({ fileName, fileBlob, pageCount }) {
       timestamp: Date.now(),
       status: 'draft',
       retries: 0,
+      lastError: null,
     })
   );
+  notifyQueueChanged();
+  return id;
 }
 
 /**
